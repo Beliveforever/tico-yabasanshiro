@@ -56,6 +56,7 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #include "debug.h"
 
 static int LoadCHD(const char *chd_filename, FILE *iso_file);
+static void CloseCHD(void);
 static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer);
 static int LoadBinCueMultiFile(const char *cuefilename, FILE *iso_file);
 static int LoadBinCue(const char *cuefilename, FILE *iso_file);
@@ -1721,6 +1722,7 @@ static int ISOCDInit(const char * iso) {
 
 static void ISOCDDeInit(void) {
    int i, j, k;
+   CloseCHD();
    if (disc.session)
    {
       for (i = 0; i < disc.session_num; i++)
@@ -1746,6 +1748,7 @@ static void ISOCDDeInit(void) {
       }
       free(disc.session);
    }
+   memset(&disc, 0, sizeof(disc));
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1777,13 +1780,10 @@ static s32 ISOCDReadTOC(u32 * TOC) {
 
 //////////////////////////////////////////////////////////////////////////////
 
-track_info_struct *currentTrack = NULL;
-
 static int ISOCDReadSectorFAD(u32 FAD, void *buffer) {
    int i,j;
    size_t num_read = 0;
-   int found = 0;
-   int offset = 0;
+   track_info_struct *currentTrack = NULL;
 
    assert(disc.session);
 
@@ -1793,7 +1793,7 @@ static int ISOCDReadSectorFAD(u32 FAD, void *buffer) {
 
    memset(buffer, 0, 2448);
 
-   for (i = 0; i < disc.session_num; i++)
+   for (i = 0; i < disc.session_num && !currentTrack; i++)
    {
       for (j = 0; j < disc.session[i].track_num; j++)
       {
@@ -1801,13 +1801,9 @@ static int ISOCDReadSectorFAD(u32 FAD, void *buffer) {
              FAD <= disc.session[i].track[j].fad_end)
          {
             track_info_struct *track = &disc.session[i].track[j];
-            if ((currentTrack != track) || (currentTrack == NULL)){
-              currentTrack = track;
-              found = 1;
-            }
+            currentTrack = track;
             break;
          }
-         if (found == 1) break;
       }
    }
 
@@ -1816,7 +1812,7 @@ static int ISOCDReadSectorFAD(u32 FAD, void *buffer) {
       CDLOG("Warning: Sector not found in track list\n");
       return 0;
    }
-   offset = currentTrack->file_offset + (FAD-currentTrack->fad_start) * currentTrack->sector_size;
+   const long offset = currentTrack->file_offset + (FAD-currentTrack->fad_start) * currentTrack->sector_size;
    
    fseek(currentTrack->fp, offset, SEEK_SET);
 
@@ -1861,7 +1857,7 @@ static int ISOCDReadSectorFAD(u32 FAD, void *buffer) {
       memcpy(buffer, syncHdr, 12);
       num_read = fread((char *)buffer + 0x10, 2048, 1, currentTrack->fp);
    }
-	return 1;
+   return num_read == 1;
 }
 
 //////////////////////////////////////////////////////////////////////////////
@@ -1883,7 +1879,6 @@ static void ISOCDReadAheadFAD(UNUSED u32 FAD)
 
 typedef struct ChdInfo_ {
   chd_file *chd;
-  core_file * image_file;
   chd_header * header;
   char * hunk_buffer;
   int current_hunk_id;
@@ -1891,6 +1886,16 @@ typedef struct ChdInfo_ {
 
 ChdInfo * pChdInfo = NULL;
 
+static void CloseCHD(void) {
+#ifdef HAVE_LIBCHDR
+  if (pChdInfo) {
+    if (pChdInfo->chd) chd_close(pChdInfo->chd);
+    free(pChdInfo->hunk_buffer);
+    free(pChdInfo);
+    pChdInfo = NULL;
+  }
+#endif
+}
 #ifdef HAVE_LIBCHDR
 int checkCHD(const char *filename ) {
 
@@ -1927,20 +1932,18 @@ static int LoadCHD(const char *chd_filename, FILE *iso_file)
   u32 resulttag;
   u8 resultflags;
 
-  if (pChdInfo != NULL) {
-    free(pChdInfo);
-  }
-
-  pChdInfo = malloc(sizeof(ChdInfo));
-  memset(pChdInfo, 0, sizeof(ChdInfo));
+  pChdInfo = calloc(1,sizeof(ChdInfo));
+  if (!pChdInfo || !buf) { free(buf); CloseCHD(); return -1; }
 
   track_info_struct trk[100];
   memset(trk, 0, sizeof(trk));
 
   int num_tracks = 0;
 
-  chd_error error = chd_open(chd_filename, CHD_OPEN_READ, NULL, &pChdInfo->chd);
+  chd_error error = chd_open_file(iso_file, CHD_OPEN_READ, NULL, &pChdInfo->chd);
   if (error != CHDERR_NONE) {
+    free(buf);
+    CloseCHD();
     return -1;
   }
 
@@ -1949,7 +1952,7 @@ static int LoadCHD(const char *chd_filename, FILE *iso_file)
   trk[num_tracks].fad_start = frame + pregap + 150;
   
   while ( chd_get_metadata(pChdInfo->chd, 0, num_tracks, buf, meta_outlen, &resultlen, &resulttag, &resultflags) == CHDERR_NONE )  {
-
+    if (num_tracks >= CD_MAX_TRACKS) { free(buf); CloseCHD(); return -1; }
     LOG("track info %s", buf);
     switch (resulttag) {
     case CDROM_TRACK_METADATA_TAG:
@@ -1962,6 +1965,8 @@ static int LoadCHD(const char *chd_filename, FILE *iso_file)
       sscanf(buf, CDROM_TRACK_METADATA2_FORMAT, &trak_number, track_type, track_subtype, &frame, &pregap, pg_type, pg_sub_type, &postgap);
       break;
     default:
+      free(buf);
+      CloseCHD();
       return -1;
     }
 
@@ -2057,6 +2062,10 @@ static int LoadCHD(const char *chd_filename, FILE *iso_file)
     //trk[num_tracks].fad_start = frame;
   }
   free(buf);
+  if (!num_tracks || !pChdInfo->header->hunkbytes || pChdInfo->header->hunkbytes % CD_FRAME_SIZE) {
+    CloseCHD();
+    return -1;
+  }
 
   trk[num_tracks].file_offset = 0;
   trk[num_tracks].fad_start = 0xFFFFFFFF;
@@ -2111,7 +2120,11 @@ static int LoadCHD(const char *chd_filename, FILE *iso_file)
   memcpy(disc.session[0].track, trk, num_tracks * sizeof(track_info_struct));
 
   pChdInfo->hunk_buffer = malloc(pChdInfo->header->hunkbytes);
-  chd_read(pChdInfo->chd, 0, pChdInfo->hunk_buffer);
+  if (!pChdInfo->hunk_buffer || chd_read(pChdInfo->chd, 0, pChdInfo->hunk_buffer) != CHDERR_NONE) {
+    ISOCDDeInit();
+    return -1;
+  }
+  disc.session[0].track[0].fp = iso_file;
   pChdInfo->current_hunk_id = 0;
 
   return 0;
@@ -2138,7 +2151,7 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
     // interior tracks, and covers the last track as well.
     for (j = 0; j < disc.session[i].track_num; j++)
     {
-      if (loglba < disc.session[i].track[j].fad_end) {
+      if (loglba >= disc.session[i].track[j].logframeofs && loglba < disc.session[i].track[j].fad_end) {
         physlba = disc.session[i].track[j].physframeofs + (loglba - disc.session[i].track[j].logframeofs);
         chdlba = physlba - disc.session[i].track[j].physframeofs + disc.session[i].track[j].chdframeofs;
         track = &disc.session[i].track[j];
@@ -2157,7 +2170,7 @@ static int ISOCDReadSectorFADFromCHD(u32 FAD, void *buffer) {
   int hunk_offset =  (chdlba*CD_FRAME_SIZE) % pChdInfo->header->hunkbytes;
 
   if (pChdInfo->current_hunk_id != hunkid) {
-    chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer);
+    if (chd_read(pChdInfo->chd, hunkid, pChdInfo->hunk_buffer) != CHDERR_NONE) return 0;
     pChdInfo->current_hunk_id = hunkid;
   }
 

@@ -63,6 +63,9 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301  USA
 #endif
 
 #include "memory.h"
+#ifdef WOPLAY_SATURN
+#include "vidsoft.h"
+#endif
 #include "coffelf.h"
 #include "cs0.h"
 #include "cs1.h"
@@ -1893,7 +1896,19 @@ int YabSaveStateBuffer(void **buffer, size_t *size)
       *buffer = NULL;
    *size = 0;
 
+#if defined(WOPLAY_SATURN) && defined(__SWITCH__)
+   fp = open_memstream((char **)buffer, size);
+   if (!fp) return -1;
+   ScspLockThread();
+   status = YabSaveStateStream(fp);
+   ScspUnLockThread();
+   /* The YSS writer seeks back to patch its header. Publish the full extent. */
+   if (fseek(fp,0,SEEK_END) != 0) status = -1;
+   if (fclose(fp) != 0) status = -1;
+   return status;
+#endif
    fp = tmpfile();
+   if (!fp) return -1;
 
    ScspLockThread();
    status = YabSaveStateStream(fp);
@@ -2066,7 +2081,10 @@ int YabSaveStateStream(FILE *fp)
    glReadBuffer(GL_BACK);
    glReadPixels(0, 0, outputwidth, outputheight, GL_RGBA, GL_UNSIGNED_BYTE, buf);
 #else
-// memcpy(buf, dispbuffer, totalsize);
+#ifdef WOPLAY_SATURN
+   if (dispbuffer) memcpy(buf,dispbuffer,totalsize);
+   else memset(buf,0,totalsize);
+#endif
 #endif
    // YuiSwapBuffers();
 
@@ -2100,8 +2118,14 @@ int YabLoadStateBuffer(const void *buffer, size_t size)
    FILE *fp;
    int status;
 
+#if defined(WOPLAY_SATURN) && defined(__SWITCH__)
+   fp = fmemopen((void *)buffer,size,"rb");
+   if (!fp) return -1;
+#else
    fp = tmpfile();
-   fwrite(buffer, 1, size, fp);
+   if (!fp) return -1;
+   if (fwrite(buffer,1,size,fp) != size) { fclose(fp); return -1; }
+#endif
 
    fseek(fp, 0, SEEK_SET);
 

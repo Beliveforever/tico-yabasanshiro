@@ -31,7 +31,7 @@ struct thd_s
 {
   int running;
   HANDLE thd;
-  void (*func)(void *);
+  void *(*func)(void *);
   void *arg;
   CRITICAL_SECTION mutex;
   HANDLE cond;
@@ -172,28 +172,14 @@ YabEventQueue *YabThreadCreateQueue(int qsize)
 
 void YabThreadDestoryQueue(YabEventQueue *queue_t)
 {
-#if 1
-  CRITICAL_SECTION mutex;
+  // Consumers have joined. Pending events have no reader at this point.
   YabEventQueue_win32 *queue = (YabEventQueue_win32 *)queue_t;
-  mutex = queue->mutex;
-  while (queue->size == queue->capacity)
-    WaitForSingleObject(queue->cond_full, INFINITE);
-
-  EnterCriticalSection(&mutex);
+  if (!queue) return;
+  CloseHandle(queue->cond_empty);
+  CloseHandle(queue->cond_full);
+  DeleteCriticalSection(&queue->mutex);
   free(queue->buffer);
   free(queue);
-  LeaveCriticalSection(&mutex);
-#else
-  // pthread_mutex_t mutex;
-  YabEventQueue_win32 *queue = (YabEventQueue_pthread *)queue_t;
-  mutex = queue->mutex;
-  pthread_mutex_lock(&mutex);
-  while (queue->size == queue->capacity)
-    pthread_cond_wait(&(queue->cond_full), &(queue->mutex));
-  free(queue->buffer);
-  free(queue);
-  pthread_mutex_unlock(&mutex);
-#endif
 }
 
 void YabAddEventQueue(YabEventQueue *queue_t, int evcode)

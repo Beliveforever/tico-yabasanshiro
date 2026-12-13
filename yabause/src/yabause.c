@@ -353,11 +353,13 @@ int YabauseInit(yabauseinit_struct *init)
 
    if (VideoInit(init->vidcoretype) != 0)
    {
+#ifndef WOPLAY_SATURN
       if (getLastShaderError() != NULL)
       {
          YabSetError(YAB_ERR_CANNOTINIT, getLastShaderError());
       }
       else
+#endif
       {
          YabSetError(YAB_ERR_CANNOTINIT, _("Video"));
       }

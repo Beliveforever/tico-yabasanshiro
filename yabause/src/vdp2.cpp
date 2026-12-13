@@ -924,6 +924,7 @@ extern "C" void * VdpProc( void *arg ){
       // Only THIS thread (the VDP thread) can release it. If we exit without
       // unlocking, the rotation thread is stuck on YabThreadLock forever,
       // gets force-paused after 5 seconds, and its GPU BOs stay pinned → OOM.
+#ifndef WOPLAY_SATURN
       Vdp2DrawRotationThread_running = 0;
       if (g_rotate_mtx && YabThreadIsLockedByCurrentThread(g_rotate_mtx))
       {
@@ -932,6 +933,7 @@ extern "C" void * VdpProc( void *arg ){
         YabThreadUnLock(g_rotate_mtx);
       }
 
+#endif
       // Release the GL context BEFORE exiting. If we skip this, the EGL
       // context stays bound to this (dead) thread and the next NRO launch
       // cannot re-acquire it → instant crash on second run.
@@ -1914,11 +1916,13 @@ void vdp2VBlankOUT(void) {
       if (0) {
 #endif
       }
+#ifdef VIDCORE_OGL
       else if (VIDCore->id == VIDCORE_OGL) {
         VIDCore->Vdp2DrawStart = VIDOGLVdp2DrawStart;
         VIDCore->Vdp2DrawEnd = VIDOGLVdp2DrawEnd;
         VIDCore->Vdp2DrawScreens = VIDOGLVdp2DrawScreens;
       }
+#endif
       else if (VIDCore->id == VIDCORE_SOFT ) {
         VIDCore->Vdp2DrawStart = VIDSoftVdp2DrawStart;
         VIDCore->Vdp2DrawEnd = VIDSoftVdp2DrawEnd;

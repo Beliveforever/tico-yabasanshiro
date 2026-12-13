@@ -30,7 +30,18 @@
 #include "m68kcore.h"
 #include "vidogl.h"
 #include "vidsoft.h"
+#ifndef WOPLAY_SATURN
 #include "ygl.h"
+#else
+#include "memory.h"
+#include "saturn_discs.h"
+#include "osdcore.h"
+#ifdef _WIN32
+#include <direct.h>
+#endif
+#define FULL 3
+#define PERSPECTIVE_CORRECTION 0
+#endif
 
 yabauseinit_struct yinit;
 
@@ -162,17 +173,14 @@ int PERLIBRETROInit(void) {
   uint32_t i, j;
   PortData_struct *portdata = NULL;
 
-  // 1 multitap + 1 peripherial
-  if (multitap[0] == 0 && multitap[1] == 0)
-    players = 2;
-  else if (multitap[0] == 1 && multitap[1] == 1)
-    players = 12;
+  const unsigned first_port_players = multitap[0] ? 6 : 1;
+  players = first_port_players + (multitap[1] ? 6 : 1);
 
   PerPortReset();
 
   for (i = 0; i < players; i++) {
     // Ports can handle 6 peripherals, fill port 1 first.
-    if ((players > 2 && i < 6) || i == 0)
+    if (i < first_port_players)
       portdata = &PORTDATA1;
     else
       portdata = &PORTDATA2;
@@ -260,10 +268,8 @@ static int PERLIBRETROHandleEvents(void) {
                         ? 0x7FFF
                         : 0;
 
-      PerAxisValue((i << 8) + PERANALOG_AXIS3,
-                   (u8)((r_trigger > 0 ? r_trigger + 0x8000 : 0) >> 8));
-      PerAxisValue((i << 8) + PERANALOG_AXIS4,
-                   (u8)((l_trigger > 0 ? l_trigger + 0x8000 : 0) >> 8));
+      PerAxisValue((i << 8) + PERANALOG_AXIS3, (u8)(r_trigger >> 7));
+      PerAxisValue((i << 8) + PERANALOG_AXIS4, (u8)(l_trigger >> 7));
 
     case RETRO_DEVICE_JOYPAD:
 
@@ -382,8 +388,8 @@ static s16 *sound_buf;
 
 static int SNDLIBRETROInit(void) {
   int vertfreq = (yabsys.IsPal == 1 ? 50 : 60);
-  soundlen = (SAMPLERATE * 100 + (vertfreq >> 1)) / vertfreq;
-  soundbufsize = (soundlen << 2 * sizeof(s16));
+  soundlen = (SAMPLERATE + (vertfreq >> 1)) / vertfreq;
+  soundbufsize = (soundlen * 2 * sizeof(s16));
   if ((sound_buf = (s16 *)malloc(soundbufsize)) == NULL)
     return -1;
   memset(sound_buf, 0, soundbufsize);
@@ -391,15 +397,15 @@ static int SNDLIBRETROInit(void) {
 }
 
 static void SNDLIBRETRODeInit(void) {
-  if (sound_buf)
-    free(sound_buf);
+  free(sound_buf);
+  sound_buf = NULL;
 }
 
 static int SNDLIBRETROReset(void) { return 0; }
 
 static int SNDLIBRETROChangeVideoFormat(int vertfreq) {
-  soundlen = (SAMPLERATE * 100 + (vertfreq >> 1)) / vertfreq;
-  soundbufsize = (soundlen << 2 * sizeof(s16));
+  soundlen = (SAMPLERATE + (vertfreq >> 1)) / vertfreq;
+  soundbufsize = (soundlen * 2 * sizeof(s16));
   if (sound_buf)
     free(sound_buf);
   if ((sound_buf = (s16 *)malloc(soundbufsize)) == NULL)
@@ -437,11 +443,12 @@ static void sdlConvert32uto16s(int32_t *srcL, int32_t *srcR, int16_t *dst,
 
 static void SNDLIBRETROUpdateAudio(u32 *leftchanbuffer, u32 *rightchanbuffer,
                                    u32 num_samples) {
+  if (num_samples > soundbufsize / (2 * sizeof(s16))) return;
   sdlConvert32uto16s((int32_t *)leftchanbuffer, (int32_t *)rightchanbuffer,
                      sound_buf, num_samples);
   audio_batch_cb(sound_buf, num_samples);
 
-  audio_size -= num_samples;
+  audio_size = num_samples < audio_size ? audio_size-num_samples : 0;
 }
 
 static u32 SNDLIBRETROGetAudioSpace(void) { return audio_size; }
@@ -482,7 +489,10 @@ SoundInterface_struct *SNDCoreList[] = {&SNDDummy, &SNDLIBRETRO, NULL};
 
 VideoInterface_struct *VIDCoreList[] = {
     //&VIDDummy,
-    &VIDOGL, &VIDSoft, NULL};
+#ifndef WOPLAY_SATURN
+    &VIDOGL,
+#endif
+    &VIDSoft, NULL};
 
 #pragma mark Yabause Callbacks
 
@@ -502,6 +512,11 @@ void YuiErrorMsg(const char *string) {
 
 static int first_ctx_reset = 1;
 
+#ifdef WOPLAY_SATURN
+int YuiUseOGLOnThisThread(void) { return 0; }
+int YuiRevokeOGLOnThisThread(void) { return 0; }
+int YuiGetFB(void) { return 0; }
+#else
 int YuiUseOGLOnThisThread() {
 #if !defined(_USEGLEW_)
   return glsm_ctl(GLSM_CTL_STATE_BIND, NULL);
@@ -516,6 +531,7 @@ int YuiRevokeOGLOnThisThread() {
 
 int YuiGetFB(void) { return hw_render.get_current_framebuffer(); }
 
+#endif
 void retro_reinit_av_info(void) {
   struct retro_system_av_info av_info;
   retro_get_system_av_info(&av_info);
@@ -561,10 +577,15 @@ void YuiSwapBuffers(void) {
   if ((prev_game_width != game_width) || (prev_game_height != game_height))
     retro_set_resolution();
   audio_size = soundlen;
+#ifdef WOPLAY_SATURN
+  video_cb(dispbuffer, game_width, game_height, game_width * sizeof(pixel_t));
+#else
   video_cb(RETRO_HW_FRAME_BUFFER_VALID, current_width, current_height, 0);
+#endif
   one_frame_rendered = true;
 }
 
+#ifndef WOPLAY_SATURN
 static void context_reset(void) {
 #if !defined(_USEGLEW_)
   glsm_ctl(GLSM_CTL_STATE_CONTEXT_RESET, NULL);
@@ -628,6 +649,8 @@ static bool retro_init_hw_context(void) {
 #endif
   return true;
 }
+
+#endif
 
 /************************************
  * libretro implementation
@@ -789,18 +812,77 @@ void retro_get_system_av_info(struct retro_system_av_info *info) {
       512 * (initial_resolution_mode == max_resolution_mode
                  ? max_resolution_mode / 2
                  : initial_resolution_mode);
-  info->geometry.aspect_ratio =
-      (retro_get_region() == RETRO_REGION_NTSC) ? 4.0 / 3.0 : 5.0 / 4.0;
+  info->geometry.aspect_ratio = 4.0f / 3.0f;
 }
 
 void retro_set_controller_port_device(unsigned port, unsigned device) {
-  if (pad_type[port] != device) {
+  if (port < 12 && pad_type[port] != device) {
     pad_type[port] = device;
     if (PERCore)
       PERCore->Init();
   }
 }
 
+#ifdef WOPLAY_SATURN
+static void *pending_state;
+static size_t pending_size;
+
+static void discard_pending_state(void) {
+  free(pending_state);
+  pending_state = NULL;
+  pending_size = 0;
+}
+
+bool woplay_mount_disc(const char *path) {
+  if (!Cs2Area || strlen(path) >= sizeof(full_path)) return false;
+  discard_pending_state();
+  Cs2ForceOpenTray();
+  if (Cs2ChangeCDCore(CDCORE_ISO, path) != 0 || Cs2Area->cdi != &ISOCD) return false;
+  Cs2Reset();
+  Cs2Area->cdi->ReadTOC(Cs2Area->TOC);
+  snprintf(full_path, sizeof(full_path), "%s", path);
+  struct retro_system_av_info av;
+  retro_get_system_av_info(&av);
+  environ_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &av);
+  return true;
+}
+
+size_t retro_serialize_size(void) {
+  if (!pending_state && YabSaveStateBuffer(&pending_state, &pending_size) != 0)
+    discard_pending_state();
+  return pending_size && woplay_disc_count() ? pending_size + 8 : pending_size;
+}
+
+bool retro_serialize(void *data, size_t size) {
+  const size_t required = retro_serialize_size();
+  if (!data || !required || size < required) return false;
+  if (woplay_disc_count()) {
+    const uint32_t tag = woplay_disc_tag();
+    memcpy(data,"WSD1",4);
+    memcpy((uint8_t *)data + 4,&tag,4);
+    data = (uint8_t *)data + 8;
+  }
+  memcpy(data,pending_state,pending_size);
+  discard_pending_state();
+  return true;
+}
+
+bool retro_unserialize(const void *data, size_t size) {
+  discard_pending_state();
+  if (!data || size < 20) return false;
+  const unsigned previous = woplay_disc_index();
+  if (size >= 28 && memcmp(data,"WSD1",4) == 0) {
+    uint32_t tag;
+    memcpy(&tag,(const uint8_t *)data + 4,4);
+    data = (const uint8_t *)data + 8;
+    size -= 8;
+    if (memcmp(data,"YSS",3) || !woplay_restore_disc(tag)) return false;
+  }
+  if (memcmp(data,"YSS",3)==0 && YabLoadStateBuffer(data,size)==0) return true;
+  if (previous != woplay_disc_index()) woplay_select_disc(previous);
+  return false;
+}
+#else
 size_t retro_serialize_size(void) {
   // Disabling savestates until they are safe
   return 0;
@@ -838,6 +920,8 @@ bool retro_unserialize(const void *data, size_t size) {
 
   return !error;
 }
+
+#endif
 
 void retro_cheat_reset(void) { CheatClearCodes(); }
 
@@ -892,7 +976,13 @@ void retro_init(void) {
   char save_dir[PATH_MAX];
   snprintf(save_dir, sizeof(save_dir), "%s%cyabasanshiro%c", g_save_dir, slash,
            slash);
+#if defined(WOPLAY_SATURN) && defined(_WIN32)
+  _mkdir(save_dir);
+#elif defined(WOPLAY_SATURN)
+  mkdir(save_dir, 0777);
+#else
   path_mkdir(save_dir);
+#endif
 
   if (environ_cb(RETRO_ENVIRONMENT_GET_INPUT_BITMASKS, NULL))
     libretro_supports_bitmasks = true;
@@ -906,12 +996,16 @@ bool retro_load_game_common() {
   enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
   if (!environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
     return false;
+#ifdef WOPLAY_SATURN
+  yinit.vidcoretype = VIDCORE_SOFT;
+#else
   if (!retro_init_hw_context())
     return false;
 
   yinit.vidcoretype = VIDCORE_OGL;
+#endif
   yinit.percoretype = PERCORE_LIBRETRO;
-  yinit.sh2coretype = 3; // Force JIT
+  yinit.sh2coretype = g_sh2coretype;
   // FILE *fp = fopen("sdmc:/tiicu/debug/debug_core.txt", "a");
   // if (fp) {
   //   fprintf(fp, "[libretro] Forcing sh2coretype = 3 (JIT)\n");
@@ -939,6 +1033,11 @@ bool retro_load_game_common() {
   yinit.scsp_main_mode = 1;
   yinit.videoformattype = VIDEOFORMATTYPE_NTSC;
   yinit.video_filter_type = 0;
+#ifdef WOPLAY_SATURN
+  if (YabauseInit(&yinit) != 0) return false;
+  renderer_running = true;
+  retro_set_resolution();
+#endif
 
   return true;
 }
@@ -949,6 +1048,27 @@ bool retro_load_game(const struct retro_game_info *info) {
 
   check_variables();
 
+#ifdef WOPLAY_SATURN
+  const char *image = info->path ? woplay_disc_load(info->path) : NULL;
+  if (!image || strlen(image) >= sizeof(full_path)) return false;
+  snprintf(full_path, sizeof(full_path), "%s", image);
+  const char *names[] = {"saturn_bios.bin","sega_101.bin","mpr-17933.bin","sega_100.bin","sega1003.bin","sega_100a.bin"};
+  struct retro_variable bios = {"yabasanshiro_bios", NULL};
+  environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &bios);
+  const bool automatic = !bios.value || !strcmp(bios.value,"auto");
+  bool found = false;
+  for (unsigned i=0; i<sizeof(names)/sizeof(names[0]); ++i) {
+    if (!automatic && strcmp(bios.value,names[i])) continue;
+    snprintf(bios_path,sizeof(bios_path),"%s%c%s",g_system_dir,slash,names[i]);
+    if (does_file_exist(bios_path)) {found=true; break;}
+  }
+  if (!automatic && !found && strcmp(bios.value,"hle")) {
+    log_cb(RETRO_LOG_ERROR,"Missing selected Saturn BIOS: %s\n",bios.value);
+    return false;
+  }
+  hle_bios_force = !found;
+  snprintf(bup_path,sizeof(bup_path),"%s%cbackup.bin",g_save_dir,slash);
+#else
   snprintf(full_path, sizeof(full_path), "%s", info->path);
   snprintf(bios_path, sizeof(bios_path), "%s%csaturn_bios.bin", g_system_dir,
            slash);
@@ -980,6 +1100,7 @@ bool retro_load_game(const struct retro_game_info *info) {
 
   snprintf(bup_path, sizeof(bup_path), "%s%cyabasanshiro%cbackup.bin",
            g_save_dir, slash, slash);
+#endif
 
   struct retro_input_descriptor desc[] = {
       {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "D-Pad Left"},
@@ -1267,12 +1388,17 @@ bool retro_load_game_special(unsigned game_type,
 }
 
 void retro_unload_game(void) {
+#ifdef WOPLAY_SATURN
+  discard_pending_state();
+#endif
   if (!renderer_running)
     VIDCore->Init();
   YabauseDeInit();
 }
 
-unsigned retro_get_region(void) { return RETRO_REGION_NTSC; }
+unsigned retro_get_region(void) {
+  return yabsys.IsPal ? RETRO_REGION_PAL : RETRO_REGION_NTSC;
+}
 
 unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
@@ -1283,6 +1409,9 @@ size_t retro_get_memory_size(unsigned id) { return 0; }
 void retro_deinit(void) { libretro_supports_bitmasks = false; }
 
 void retro_reset(void) {
+#ifdef WOPLAY_SATURN
+  discard_pending_state();
+#endif
   YabauseReset();
   VdpResume();
   // The following function crashes the core when you use "restart"
@@ -1290,6 +1419,7 @@ void retro_reset(void) {
 }
 
 void reset_global_gl_state() {
+#ifndef WOPLAY_SATURN
   glUseProgram(0);
   glGetError();
   glBindBuffer(GL_ARRAY_BUFFER, 0);
@@ -1301,9 +1431,13 @@ void reset_global_gl_state() {
   glDisable(GL_SCISSOR_TEST);
   glDisable(GL_STENCIL_TEST);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+#endif
 }
 
 void retro_run(void) {
+#ifdef WOPLAY_SATURN
+  discard_pending_state();
+#endif
   unsigned i;
   bool updated = false;
   one_frame_rendered = false;

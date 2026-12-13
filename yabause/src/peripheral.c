@@ -881,16 +881,16 @@ void PerAxisValue(u32 key, u8 val)
 
           if (perkeyconfig[i].base->name == PERANALOG_AXIS3 || perkeyconfig[i].base->name == PERPAD_LEFT_TRIGGER) {
             if (val >= 0xF0)
-              perkeyconfig[PERPAD_LEFT_TRIGGER].base->Press(perkeyconfig[PERPAD_LEFT_TRIGGER].controller);
+              PerPadLTriggerPressed((PerPad_struct*)p);
             else
-              perkeyconfig[PERPAD_LEFT_TRIGGER].base->Release(perkeyconfig[PERPAD_LEFT_TRIGGER].controller);
+              PerPadLTriggerReleased((PerPad_struct*)p);
           }
 
           if (perkeyconfig[i].base->name == PERANALOG_AXIS4 || perkeyconfig[i].base->name == PERPAD_RIGHT_TRIGGER) {
             if (val >= 0xF0)
-              perkeyconfig[PERPAD_RIGHT_TRIGGER].base->Press(perkeyconfig[PERPAD_RIGHT_TRIGGER].controller);
+              PerPadRTriggerPressed((PerPad_struct*)p);
             else
-              perkeyconfig[PERPAD_RIGHT_TRIGGER].base->Release(perkeyconfig[PERPAD_RIGHT_TRIGGER].controller);
+              PerPadRTriggerReleased((PerPad_struct*)p);
           }
         }
 
